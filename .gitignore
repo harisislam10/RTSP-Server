@@ -1,0 +1,52 @@
+# Object files
+*.o
+*.obj
+*.lo
+*.la
+*.a
+*.lib
+*.dll
+*.so
+*.dylib
+*.tlog
+*.pdb
+
+# Executable files
+*.exe
+*.out
+*.app
+*.dmg
+*.msi
+*.com
+*.bin
+*.elf
+
+# Main executable (specific to your main program)
+main.exe
+main
+main.out
+main.app
+
+# Media files
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.flv
+*.wmv
+*.m4v
+
+# Compiled source files
+*.class
+*.pyc
+*.pyo
+*.o.d
+
+# Build directories (common ones)
+bin/
+obj/
+build/
+Debug/
+Release/
+x64/
+x86/
