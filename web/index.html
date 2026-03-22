@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hailo-8 · Live Vehicle Counter</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Barlow:wght@300;400;600&family=Barlow+Condensed:wght@700;800;900&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.4.12/hls.min.js"></script>
+<style>
+:root {
+  --bg:     #07090c;
+  --panel:  #0c1015;
+  --border: #161e26;
+  --accent: #00e5a0;
+  --blue:   #1e90ff;
+  --yellow: #ffd600;
+  --red:    #ff3b5c;
+  --orange: #ff6b35;
+  --purple: #b44fff;
+  --text:   #ccd8e4;
+  --muted:  #3a5060;
+  --mono:   'Share Tech Mono', monospace;
+  --cond:   'Barlow Condensed', sans-serif;
+  --sans:   'Barlow', sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:var(--bg);color:var(--text);font-family:var(--sans);overflow:hidden}
+body::after{content:'';position:fixed;inset:0;
+  background:repeating-linear-gradient(0deg,transparent,transparent 3px,rgba(0,0,0,.05) 3px,rgba(0,0,0,.05) 4px);
+  pointer-events:none;z-index:9999}
+
+/* ── HEADER ── */
+header{height:46px;display:flex;align-items:center;justify-content:space-between;
+  padding:0 18px;background:var(--panel);border-bottom:1px solid var(--border);flex-shrink:0}
+.hl{display:flex;align-items:center;gap:12px}
+.chip{font-family:var(--cond);font-size:10px;font-weight:900;letter-spacing:.15em;
+  padding:3px 9px;background:var(--accent);color:#000;
+  clip-path:polygon(5px 0%,100% 0%,calc(100% - 5px) 100%,0% 100%)}
+.htitle{font-family:var(--cond);font-size:18px;font-weight:700;letter-spacing:.04em}
+.htitle span{color:var(--accent)}
+.hr{display:flex;align-items:center;gap:16px}
+.lbadge{display:flex;align-items:center;gap:6px;font-family:var(--mono);font-size:11px;color:var(--muted)}
+.ldot{width:7px;height:7px;border-radius:50%;background:var(--muted);transition:all .3s}
+.ldot.on{background:var(--accent);box-shadow:0 0 7px var(--accent);animation:bdot 2s infinite}
+.ldot.err{background:var(--red)}
+@keyframes bdot{0%,100%{opacity:1}50%{opacity:.3}}
+#clock{font-family:var(--mono);font-size:12px;color:var(--muted)}
+
+/* ── LAYOUT ── */
+.layout{display:grid;grid-template-columns:1fr 320px;height:calc(100vh - 46px)}
+
+/* ── VIDEO SIDE ── */
+.vside{display:flex;flex-direction:column;border-right:1px solid var(--border);overflow:hidden}
+
+/* video container — position:relative for overlays */
+.vwrap{position:relative;flex:1;background:#000;overflow:hidden;user-select:none}
+video{width:100%;height:100%;object-fit:contain;display:block}
+
+/* COUNTING LINE — draggable */
+#cline{
+  position:absolute;left:0;right:0;
+  border-top:2px solid var(--yellow);
+  box-shadow:0 0 10px var(--yellow), 0 0 2px var(--yellow);
+  cursor:ns-resize;
+  z-index:10;
+  transition: border-color .2s, box-shadow .2s;
+}
+#cline:hover, #cline.dragging{
+  border-top-width:3px;
+  border-color:#fff;
+  box-shadow:0 0 14px var(--yellow);
+}
+/* drag handle bar in the middle */
+#cline::after{
+  content:'';
+  position:absolute;
+  left:50%;transform:translate(-50%,-50%);
+  width:48px;height:8px;
+  background:var(--yellow);
+  border-radius:4px;
+  opacity:.85;
+}
+#cline-label{
+  position:absolute;right:10px;
+  font-family:var(--mono);font-size:10px;
+  color:#000;background:var(--yellow);
+  padding:2px 8px;border-radius:2px;
+  top:-20px;
+  white-space:nowrap;
+}
+
+/* EDIT MODE overlay */
+#edit-overlay{
+  display:none;
+  position:absolute;inset:0;
+  background:rgba(0,0,0,.45);
+  z-index:9;
+  align-items:flex-start;
+  justify-content:center;
+  padding-top:18px;
+}
+#edit-overlay.active{display:flex}
+.edit-banner{
+  background:var(--yellow);color:#000;
+  font-family:var(--cond);font-size:14px;font-weight:800;
+  letter-spacing:.08em;padding:6px 20px;border-radius:3px;
+  animation:pulse-banner 1.5s infinite;
+}
+@keyframes pulse-banner{0%,100%{opacity:1}50%{opacity:.7}}
+
+/* corner labels */
+.vcorner{position:absolute;font-family:var(--mono);font-size:10px;
+  background:rgba(0,0,0,.75);padding:3px 9px;border:1px solid rgba(255,255,255,.07);z-index:11}
+.vtl{top:10px;left:10px;color:var(--accent)}
+.vtr{top:10px;right:10px;color:var(--muted)}
+
+/* flash ring on crossing */
+@keyframes ring{0%{box-shadow:inset 0 0 0 3px var(--yellow)}100%{box-shadow:none}}
+.vwrap.xing{animation:ring .5s ease-out}
+
+/* video bottom bar */
+.vbar{height:38px;background:var(--panel);border-top:1px solid var(--border);
+  display:flex;align-items:center;padding:0 14px;gap:0;flex-shrink:0}
+.vb{font-family:var(--mono);font-size:10px;color:var(--muted);padding:0 14px;
+  border-right:1px solid var(--border)}
+.vb:last-child{border-right:none}
+.vb b{color:var(--text);margin-left:4px}
+
+/* EDIT LINE BUTTON */
+#btn-edit{
+  margin-left:auto;
+  font-family:var(--mono);font-size:10px;letter-spacing:.08em;
+  background:var(--border);border:1px solid var(--muted);color:var(--text);
+  padding:4px 12px;cursor:pointer;transition:all .2s;
+}
+#btn-edit:hover{background:var(--yellow);color:#000;border-color:var(--yellow)}
+#btn-edit.active{background:var(--accent);color:#000;border-color:var(--accent)}
+
+/* ── COUNT SIDE ── */
+.cside{display:flex;flex-direction:column;background:var(--panel);overflow:hidden}
+
+.tstrip{padding:12px 14px 10px;border-bottom:1px solid var(--border);
+  display:grid;grid-template-columns:1fr 1fr;gap:8px;flex-shrink:0}
+.tbox{background:var(--bg);border:1px solid var(--border);padding:10px 12px;
+  position:relative;overflow:hidden}
+.tbox::before{content:'';position:absolute;top:0;left:0;width:2px;height:100%;background:var(--accent)}
+.tbox.b2::before{background:var(--blue)}
+.tlbl{font-family:var(--mono);font-size:9px;letter-spacing:.12em;color:var(--muted);
+  text-transform:uppercase;margin-bottom:3px}
+.tval{font-family:var(--cond);font-size:28px;font-weight:800;color:var(--accent);line-height:1}
+.tbox.b2 .tval{color:var(--blue)}
+
+.sec{padding:8px 14px 6px;font-family:var(--mono);font-size:9px;letter-spacing:.14em;
+  color:var(--muted);text-transform:uppercase;border-bottom:1px solid var(--border);
+  flex-shrink:0;display:flex;justify-content:space-between;align-items:center}
+
+.clist{flex:1;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+
+.crow{display:grid;grid-template-columns:26px 1fr 64px;align-items:center;gap:10px;
+  padding:10px 14px;border-bottom:1px solid var(--border);animation:ri .2s ease-out}
+@keyframes ri{from{opacity:0;transform:translateX(6px)}to{opacity:1;transform:translateX(0)}}
+.crow:hover{background:rgba(255,255,255,.02)}
+.cicon{font-size:17px;text-align:center}
+.cname{font-family:var(--cond);font-size:14px;font-weight:700;
+  letter-spacing:.06em;text-transform:uppercase;margin-bottom:5px}
+.cbar-bg{height:3px;background:var(--border);border-radius:2px;overflow:hidden;margin-bottom:3px}
+.cbar-fill{height:100%;border-radius:2px;transition:width .5s cubic-bezier(.4,0,.2,1)}
+.csub{font-family:var(--mono);font-size:10px;color:var(--muted)}
+.ctotal{font-family:var(--cond);font-size:38px;font-weight:900;line-height:1;text-align:right}
+@keyframes nf{0%{color:#fff;text-shadow:0 0 14px currentColor}100%{}}
+.flash{animation:nf .4s ease-out}
+
+.efeed{height:120px;overflow-y:auto;flex-shrink:0;
+  scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+.erow{padding:4px 14px;font-family:var(--mono);font-size:11px;color:var(--muted);
+  border-left:2px solid transparent;animation:ri .2s ease-out;display:flex;align-items:center;gap:8px}
+.erow.hi{color:var(--yellow);border-left-color:var(--yellow)}
+.ets{opacity:.4;font-size:10px;flex-shrink:0}
+.ebadge{padding:1px 6px;font-size:9px;font-weight:700;border-radius:2px;flex-shrink:0;color:#000}
+
+.bbar{height:34px;flex-shrink:0;border-top:1px solid var(--border);
+  display:flex;align-items:center;padding:0 14px;gap:14px;background:var(--bg)}
+.bb{font-family:var(--mono);font-size:10px;color:var(--muted)}
+.bb b{color:var(--text);margin-left:3px}
+
+.empty{padding:30px 14px;text-align:center;font-family:var(--mono);font-size:11px;color:var(--muted)}
+.cur{animation:bdot 1s step-end infinite}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="hl">
+    <div class="chip">HAILO‑8</div>
+    <div class="htitle">Live Vehicle <span>Counter</span></div>
+  </div>
+  <div class="hr">
+    <div class="lbadge">
+      <div class="ldot" id="ldot"></div>
+      <span id="lstatus">connecting…</span>
+    </div>
+    <div id="clock">--:--:--</div>
+  </div>
+</header>
+
+<div class="layout">
+
+  <!-- VIDEO -->
+  <div class="vside">
+    <div class="vwrap" id="vwrap">
+      <video id="vid" autoplay muted playsinline></video>
+
+      <!-- edit mode overlay -->
+      <div id="edit-overlay">
+        <div class="edit-banner">✏️ DRAG LINE TO SET POSITION — CLICK ✓ WHEN DONE</div>
+      </div>
+
+      <!-- counting line -->
+      <div id="cline">
+        <div id="cline-label">COUNTING LINE · 55%</div>
+      </div>
+
+      <div class="vcorner vtl">YOLOv5m · HAILO‑8</div>
+      <div class="vcorner vtr" id="vst">loading…</div>
+    </div>
+
+    <div class="vbar">
+      <div class="vb">MODEL<b>YOLOv5m</b></div>
+      <div class="vb">RES<b>640×640</b></div>
+      <div class="vb">FRAMES<b id="vb-frames">—</b></div>
+      <div class="vb">TRACKS<b id="vb-tracks">—</b></div>
+      <!-- edit button -->
+      <button id="btn-edit" onclick="toggleEdit()">✏️ SET LINE</button>
+    </div>
+  </div>
+
+  <!-- COUNTERS -->
+  <div class="cside">
+    <div class="tstrip">
+      <div class="tbox">
+        <div class="tlbl">Total Crossings</div>
+        <div class="tval" id="tot-x">0</div>
+      </div>
+      <div class="tbox b2">
+        <div class="tlbl">Frames Seen</div>
+        <div class="tval" id="tot-f">0</div>
+      </div>
+    </div>
+
+    <div class="sec">
+      Vehicles Counted · All Time
+      <span id="uptime-lbl">—</span>
+    </div>
+
+    <div class="clist" id="clist">
+      <div class="empty">Waiting for vehicles to cross<span class="cur">_</span></div>
+    </div>
+
+    <div class="sec">Recent Crossings</div>
+    <div class="efeed" id="efeed"></div>
+
+    <div class="bbar">
+      <div class="bb">UPTIME<b id="uptime">—</b></div>
+      <div class="bb">LINE<b id="bb-line">55%</b></div>
+      <div class="bb">POLL<b id="bb-poll">—</b>/s</div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ═══════════════════════ CONFIG ════════════════════════════════ */
+const HLS_URL  = '/hls/stream.m3u8';
+const API_URL  = '/api/counts.json';
+const LINE_URL = '/api/line_config.json';
+const POLL_MS  = 700;
+
+const COLORS = {
+  car:'#00e5a0',truck:'#1e90ff',bus:'#ff6b35',
+  person:'#ffd600',train:'#b44fff',motorcycle:'#ff3b5c',bicycle:'#00cfff'
+};
+const ICONS = {
+  car:'🚗',truck:'🚛',bus:'🚌',person:'🚶',
+  train:'🚂',motorcycle:'🏍️',bicycle:'🚲'
+};
+const clr = c => COLORS[c]||'#607d8b';
+const ico = c => ICONS[c]||'📦';
+
+/* ═══════════════════════ HLS PLAYER ════════════════════════════ */
+const vid = document.getElementById('vid');
+const vst = document.getElementById('vst');
+let hls;
+
+if (Hls.isSupported()) {
+  hls = new Hls({ lowLatencyMode:true, backBufferLength:4 });
+  hls.loadSource(HLS_URL);
+  hls.attachMedia(vid);
+  hls.on(Hls.Events.MANIFEST_PARSED, () => {
+    vid.play();
+    vst.textContent = 'LIVE';
+    vst.style.color = 'var(--accent)';
+  });
+  hls.on(Hls.Events.ERROR, (_,d) => {
+    if (d.fatal) {
+      vst.textContent = 'reconnecting…';
+      vst.style.color = 'var(--red)';
+      setTimeout(() => hls.startLoad(), 3000);
+    }
+  });
+} else if (vid.canPlayType('application/vnd.apple.mpegurl')) {
+  vid.src = HLS_URL;
+  vid.addEventListener('loadedmetadata', () => vid.play());
+  vst.textContent = 'LIVE';
+}
+
+/* ═══════════════════ COUNTING LINE ══════════════════════════════
+ *
+ * The line is a div overlaid on the video container.
+ * lineFraction = 0..1, where 0=top, 1=bottom of video element.
+ * In edit mode: video pauses, line is draggable.
+ * On save: writes /api/line_config.json via fetch POST (nginx
+ *          must allow PUT/POST or we use a local file — see below).
+ *
+ * Because nginx doesn't accept POST by default, we use a simple
+ * workaround: write the config via a query-param GET request that
+ * live_counts.py reads from the filesystem directly.
+ * Actually the cleanest solution: write directly to the file using
+ * a tiny python endpoint — but to keep it dependency-free we just
+ * write it from the browser using fetch to a php-free approach:
+ * We STORE the line position in localStorage so it persists across
+ * reloads, AND write it to the counts API output file path via
+ * fetch (live_counts.py writes line_config.json, browser reads it;
+ * browser writes updated value via a save endpoint we add below).
+ *
+ * Simple approach used here: browser sends POST to /api/set_line
+ * which is handled by a tiny Python HTTP handler run alongside
+ * live_counts.py. See instructions below.
+ ================================================================*/
+
+const cline   = document.getElementById('cline');
+const clabel  = document.getElementById('cline-label');
+const vwrap   = document.getElementById('vwrap');
+const overlay = document.getElementById('edit-overlay');
+const btnEdit = document.getElementById('btn-edit');
+
+let lineFrac  = parseFloat(localStorage.getItem('lineFrac') || '0.55');
+let editMode  = false;
+let dragging  = false;
+let dragStartY= 0;
+let dragStartFrac = 0;
+
+function posLine(frac) {
+  lineFrac = Math.max(0.05, Math.min(0.95, frac));
+  const h  = vwrap.clientHeight;
+  cline.style.top = (lineFrac * h) + 'px';
+  clabel.textContent = `COUNTING LINE · ${Math.round(lineFrac*100)}%`;
+  document.getElementById('bb-line').textContent = Math.round(lineFrac*100) + '%';
+}
+
+function toggleEdit() {
+  editMode = !editMode;
+
+  if (editMode) {
+    /* pause video, show overlay, make line draggable */
+    vid.pause();
+    overlay.classList.add('active');
+    btnEdit.textContent = '✓ DONE';
+    btnEdit.classList.add('active');
+    cline.style.cursor = 'ns-resize';
+  } else {
+    /* resume, save line position */
+    vid.play();
+    overlay.classList.remove('active');
+    btnEdit.textContent = '✏️ SET LINE';
+    btnEdit.classList.remove('active');
+    cline.classList.remove('dragging');
+    saveLine();
+  }
+}
+
+function saveLine() {
+  localStorage.setItem('lineFrac', lineFrac);
+
+  /* POST new line position to the local save endpoint */
+  fetch('/api/set_line', {
+    method:  'POST',
+    headers: {'Content-Type':'application/json'},
+    body:    JSON.stringify({line_y_fraction: lineFrac}),
+  }).then(r => {
+    if (r.ok) console.log('Line saved:', lineFrac);
+    else       console.warn('Save endpoint not available — using localStorage only');
+  }).catch(() => {
+    console.warn('set_line endpoint not running — line saved to localStorage only');
+  });
+}
+
+/* drag events on the line div */
+cline.addEventListener('mousedown', e => {
+  if (!editMode) return;
+  dragging = true;
+  dragStartY    = e.clientY;
+  dragStartFrac = lineFrac;
+  cline.classList.add('dragging');
+  e.preventDefault();
+});
+
+/* touch support */
+cline.addEventListener('touchstart', e => {
+  if (!editMode) return;
+  dragging = true;
+  dragStartY    = e.touches[0].clientY;
+  dragStartFrac = lineFrac;
+  cline.classList.add('dragging');
+  e.preventDefault();
+}, {passive:false});
+
+document.addEventListener('mousemove', e => {
+  if (!dragging) return;
+  const h    = vwrap.clientHeight;
+  const dy   = e.clientY - dragStartY;
+  posLine(dragStartFrac + dy / h);
+});
+
+document.addEventListener('touchmove', e => {
+  if (!dragging) return;
+  const h  = vwrap.clientHeight;
+  const dy = e.touches[0].clientY - dragStartY;
+  posLine(dragStartFrac + dy / h);
+  e.preventDefault();
+}, {passive:false});
+
+document.addEventListener('mouseup',  () => { dragging = false; });
+document.addEventListener('touchend', () => { dragging = false; });
+
+window.addEventListener('resize', () => posLine(lineFrac));
+
+/* init line position */
+posLine(lineFrac);
+
+/* ═══════════════════════ CLOCK ═════════════════════════════════ */
+setInterval(() => {
+  document.getElementById('clock').textContent =
+    new Date().toTimeString().slice(0,8);
+}, 1000);
+
+/* ═══════════════════════ UPTIME ════════════════════════════════ */
+let startTime = null;
+function fmtUp(iso) {
+  if (!iso) return '—';
+  const s = Math.floor((Date.now() - new Date(iso)) / 1000);
+  return [Math.floor(s/3600), Math.floor((s%3600)/60), s%60]
+    .map(v => String(v).padStart(2,'0')).join(':');
+}
+setInterval(() => {
+  const u = fmtUp(startTime);
+  document.getElementById('uptime').textContent = u;
+  document.getElementById('uptime-lbl').textContent = u;
+}, 1000);
+
+/* ═══════════════════════ POLL RATE ═════════════════════════════ */
+let pts = [];
+function trackRate() {
+  const n = Date.now();
+  pts.push(n); pts = pts.filter(t => n-t < 5000);
+  const r = pts.length > 1
+    ? ((pts.length-1)/((n-pts[0])/1000)).toFixed(1) : '—';
+  document.getElementById('bb-poll').textContent = r;
+}
+
+/* ═══════════════════════ CROSSING FLASH ════════════════════════ */
+let lastEvCount = 0;
+function flashOnCross(events) {
+  if (!events || events.length <= lastEvCount) return;
+  lastEvCount = events.length;
+  vwrap.classList.remove('xing');
+  void vwrap.offsetWidth;
+  vwrap.classList.add('xing');
+  setTimeout(() => vwrap.classList.remove('xing'), 600);
+}
+
+/* ═══════════════════════ EVENT FEED ════════════════════════════ */
+let knownEvN = 0;
+function updateFeed(events) {
+  if (!events || !events.length) return;
+  const feed = document.getElementById('efeed');
+  const newEvs = events.slice(knownEvN);
+  knownEvN = events.length;
+
+  newEvs.forEach(ev => {
+    const row = document.createElement('div');
+    row.className = 'erow hi';
+    row.innerHTML =
+      `<span class="ets">${ev.time}</span>` +
+      `<span class="ebadge" style="background:${clr(ev.label)}">${ev.label.toUpperCase()}</span>` +
+      ` ${ev.direction} · conf ${(ev.conf*100).toFixed(0)}%`;
+    feed.prepend(row);
+    setTimeout(() => row.classList.remove('hi'), 2500);
+  });
+  while (feed.children.length > 40) feed.removeChild(feed.lastChild);
+}
+
+/* ═══════════════════════ CLASS ROWS ════════════════════════════ */
+let prevC = {};
+function updateClasses(classes) {
+  const list = document.getElementById('clist');
+  if (!classes.length) return;
+  list.querySelectorAll('.empty').forEach(e => e.remove());
+
+  const ex = {};
+  list.querySelectorAll('.crow[data-cls]').forEach(el => ex[el.dataset.cls]=el);
+
+  const maxT = Math.max(...classes.map(c=>c.total), 1);
+
+  classes.forEach(c => {
+    let row = ex[c.label];
+    if (!row) {
+      row = document.createElement('div');
+      row.className  = 'crow';
+      row.dataset.cls= c.label;
+      row.innerHTML  =
+        `<div class="cicon">${ico(c.label)}</div>` +
+        `<div>` +
+          `<div class="cname" style="color:${clr(c.label)}">${c.label}</div>` +
+          `<div class="cbar-bg"><div class="cbar-fill" style="background:${clr(c.label)};width:0%"></div></div>` +
+          `<div class="csub">line crossings</div>` +
+        `</div>` +
+        `<div class="ctotal" style="color:${clr(c.label)}">0</div>`;
+      list.appendChild(row);
+    }
+    const tot = row.querySelector('.ctotal');
+    if ((prevC[c.label]||0) !== c.total) {
+      tot.textContent = c.total;
+      tot.classList.remove('flash'); void tot.offsetWidth; tot.classList.add('flash');
+      prevC[c.label] = c.total;
+    }
+    row.querySelector('.cbar-fill').style.width =
+      Math.round((c.total/maxT)*100) + '%';
+  });
+
+  Object.keys(ex).forEach(lbl => {
+    if (!classes.find(c=>c.label===lbl)) ex[lbl].remove();
+  });
+}
+
+/* ═══════════════════════ MAIN DATA HANDLER ═════════════════════ */
+function onData(data) {
+  if (!startTime && data.start_time) startTime = data.start_time;
+
+  document.getElementById('ldot').className = 'ldot on';
+  document.getElementById('lstatus').textContent =
+    'live · ' + new Date(data.timestamp).toLocaleTimeString();
+
+  /* sync line from server (in case script restarted with different default) */
+  if (data.line_y_fraction && !editMode) {
+    /* only sync if we haven't saved a custom value */
+    const saved = localStorage.getItem('lineFrac');
+    if (!saved) posLine(data.line_y_fraction);
+  }
+
+  document.getElementById('tot-x').textContent =
+    (data.total_crossings||0).toLocaleString();
+  document.getElementById('tot-f').textContent =
+    (data.frames_processed||0).toLocaleString();
+  document.getElementById('vb-frames').textContent = data.frames_processed||'—';
+  document.getElementById('vb-tracks').textContent = data.active_tracks||0;
+
+  flashOnCross(data.recent_events);
+  updateFeed(data.recent_events);
+  updateClasses(data.classes||[]);
+}
+
+/* ═══════════════════════ POLL ══════════════════════════════════ */
+let errN = 0;
+async function poll() {
+  try {
+    const r = await fetch(API_URL + '?_=' + Date.now());
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    onData(await r.json());
+    errN = 0; trackRate();
+  } catch(e) {
+    if (++errN > 3) {
+      document.getElementById('ldot').className = 'ldot err';
+      document.getElementById('lstatus').textContent = 'no data';
+    }
+  }
+}
+
+poll();
+setInterval(poll, POLL_MS);
+</script>
+</body>
+</html>

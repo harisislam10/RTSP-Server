@@ -5,9 +5,16 @@
 #include <gst/app/gstappsrc.h>
 #include <gst/app/gstappsink.h>
 
-extern GMainLoop *loop;
+#ifdef __cplusplus
+extern "C" {
+#endif
 
+extern GMainLoop *loop;
 void gst_rtsp_server_run(int port, const char *mount_point);
 void handle_sigint(int sig);
 
+#ifdef __cplusplus
+}
 #endif
+
+#endif /* RTSP_SERVER_H */
