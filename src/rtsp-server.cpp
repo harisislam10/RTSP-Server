@@ -188,7 +188,7 @@ void gst_rtsp_server_run(int port, const char *mount_point)
 
     /* Pipeline — only change: name=hailo_filter added to hailofilter */
     const gchar *main_pipe =
-        "filesrc location=/home/user/hailo_lpr/images/vehical-video.mp4 ! "
+        "filesrc location=/home/user/rtsp-server/vehical-video.mp4 ! "
         "qtdemux name=demux demux.video_0 ! "
         "h264parse ! v4l2h264dec capture-io-mode=4 ! "
         "videorate ! video/x-raw,framerate=30/1 ! "
@@ -197,7 +197,7 @@ void gst_rtsp_server_run(int port, const char *mount_point)
         "videoconvert n-threads=4 ! "
         "video/x-raw,format=RGB,width=640,height=640,framerate=30/1 ! "
         "queue max-size-buffers=30 leaky=no ! "
-        "hailonet hef-path=/home/user/hailo_lpr/models/yolov5m.hef "
+        "hailonet hef-path=/home/user/rtsp-server/models/yolov5m.hef "
             "batch-size=1 nms-score-threshold=0.70 nms-iou-threshold=0.45 ! "
         "queue max-size-buffers=30 leaky=no ! "
         "hailofilter name=hailo_filter "
