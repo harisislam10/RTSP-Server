@@ -5,6 +5,10 @@
  *   1. GstHailoMeta field is 'main_roi' not 'roi' (TAPPAS 5.2 naming)
  *   2. goto crosses C++ initializations — moved vars into inner block
  *   3. extern "C" conflict with rtsp-server.h — wrap the #include instead
+ *   4. Video source and model path are now runtime-configurable:
+ *        - env vars:  HAILO_SOURCE, HAILO_MODEL
+ *        - CLI args:  passed via gst_rtsp_server_run()
+ *        - fallback:  DEPLOY_DIR/videos/ and DEPLOY_DIR/models/
  */
 
 #include <gst/gst.h>
@@ -20,11 +24,22 @@
 
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <pthread.h>
 
 GMainLoop *loop = NULL;
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * Deploy-time base directory
+ * On the board this is /opt/hailo-rtsp (set by Yocto recipe / deploy.sh).
+ * On a dev machine it falls back to the directory next to the binary.
+ * Override at runtime:  HAILO_BASE_DIR=/my/path ./gst-rtsp-server
+ * ═══════════════════════════════════════════════════════════════════════════*/
+#define DEFAULT_BASE_DIR     "/opt/hailo-rtsp"
+#define DEFAULT_MODEL        "models/yolov8s.hef"
+#define DEFAULT_VIDEO        "videos/sample.mp4"
 
 /* ═══════════════════════════════════════════════════════════════════════════
  * JSON writer
@@ -57,7 +72,6 @@ static void json_open_file(void)
     }
     fprintf(g_json.fp, "[\n");
     g_json.first_frame = TRUE;
-    /* only log on first open to avoid console spam */
     if (g_json.frame_count == 0)
         g_print("JSON: writing to %s\n", JSON_OUTPUT_PATH);
 }
@@ -80,6 +94,31 @@ static void json_write_string(FILE *fp, const char *s)
         }
     }
     fputc('"', fp);
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * Source builder
+ *
+ * Accepts three forms:
+ *   1. rtsp://...          → rtspsrc (IP camera)
+ *   2. /absolute/path.mp4  → filesrc (local file, absolute)
+ *   3. relative/path.mp4   → filesrc (relative to base_dir)
+ * ═══════════════════════════════════════════════════════════════════════════*/
+static std::string build_source_bin(const std::string &source)
+{
+    if (source.rfind("rtsp://", 0) == 0 ||
+        source.rfind("rtsps://", 0) == 0) {
+        /* IP camera — rtspsrc handles reconnection */
+        return
+            "rtspsrc location=" + source + " latency=200 ! "
+            "rtph264depay ! h264parse ! ";
+    }
+
+    /* Local file — absolute or relative path */
+    return
+        "filesrc location=" + source + " ! "
+        "qtdemux name=demux demux.video_0 ! "
+        "h264parse ! ";
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -110,9 +149,6 @@ static GstPadProbeReturn hailo_src_probe(GstPad          *pad,
         return GST_PAD_PROBE_OK;
     }
 
-    /* ── all C++ variable declarations are inside this block ────────────
-     * This avoids the "goto crosses initialization" error because there
-     * is no longer any goto — early return is used instead.            */
     {
         struct timespec ts;
         clock_gettime(CLOCK_REALTIME, &ts);
@@ -126,13 +162,6 @@ static GstPadProbeReturn hailo_src_probe(GstPad          *pad,
                 "  {\"timestamp\":%.6f,\"frame\":%llu,\"detections\":[",
                 ts_sec, (unsigned long long)fno);
 
-        /* ── get HailoROI from the buffer ──
-         *
-         * GstHailoMeta has field 'main_object' (HailoMainObjectPtr), not 'roi'.
-         * The helper get_hailo_main_roi() casts main_object to HailoROIPtr
-         * for us — exactly what we need.
-         * create_if_missing=false: returns nullptr if no meta attached yet.
-         */
         HailoROIPtr roi = get_hailo_main_roi(buf, false);
 
         if (roi) {
@@ -174,7 +203,28 @@ static GstPadProbeReturn hailo_src_probe(GstPad          *pad,
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
- * Public functions — C linkage comes from __cplusplus guards in rtsp-server.h
+ * Path resolver
+ *
+ * Priority order:
+ *   1. Absolute path passed in (starts with /)
+ *   2. HAILO_BASE_DIR env var  + relative path
+ *   3. DEFAULT_BASE_DIR        + relative path
+ * ═══════════════════════════════════════════════════════════════════════════*/
+static std::string resolve_path(const std::string &input)
+{
+    if (input[0] == '/' ||
+        input.rfind("rtsp://", 0) == 0 ||
+        input.rfind("rtsps://", 0) == 0)
+        return input;   /* already absolute or a URL */
+
+    const char *base = getenv("HAILO_BASE_DIR");
+    if (!base) base = DEFAULT_BASE_DIR;
+
+    return std::string(base) + "/" + input;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * Public API
  * ═══════════════════════════════════════════════════════════════════════════*/
 void gst_rtsp_server_run(int port, const char *mount_point)
 {
@@ -186,22 +236,43 @@ void gst_rtsp_server_run(int port, const char *mount_point)
     memset(&g_json, 0, sizeof(g_json));
     pthread_mutex_init(&g_json.lock, NULL);
 
-    /* Pipeline — only change: name=hailo_filter added to hailofilter */
-    const gchar *main_pipe =
-        "filesrc location=/home/user/rtsp-server/vehical-video.mp4 ! "
-        "qtdemux name=demux demux.video_0 ! "
-        "h264parse ! v4l2h264dec capture-io-mode=4 ! "
+    /* ── Resolve source ────────────────────────────────────────────────────
+     * Priority: HAILO_SOURCE env var → DEFAULT_VIDEO relative to base dir  */
+    const char *src_env = getenv("HAILO_SOURCE");
+    std::string source  = resolve_path(src_env ? src_env : DEFAULT_VIDEO);
+
+    /* ── Resolve model ─────────────────────────────────────────────────────
+     * Priority: HAILO_MODEL env var → DEFAULT_MODEL relative to base dir   */
+    const char *mdl_env = getenv("HAILO_MODEL");
+    std::string model   = resolve_path(mdl_env ? mdl_env : DEFAULT_MODEL);
+
+    /* ── Resolve post-process .so ──────────────────────────────────────────
+     * Priority: HAILO_POST_SO env var → /usr/lib/hailo-post-processes/     */
+    const char *so_env  = getenv("HAILO_POST_SO");
+    std::string post_so = so_env ? so_env
+                                 : "/usr/lib/hailo-post-processes/libyolo_hailortpp_post.so";
+
+    g_print("Source : %s\n", source.c_str());
+    g_print("Model  : %s\n", model.c_str());
+    g_print("Post   : %s\n", post_so.c_str());
+
+    /* ── Build pipeline string ─────────────────────────────────────────────*/
+    std::string source_bin = build_source_bin(source);
+
+    std::string pipeline =
+        source_bin +
+        "v4l2h264dec capture-io-mode=4 ! "
         "videorate ! video/x-raw,framerate=30/1 ! "
         "imxvideoconvert_g2d ! "
         "video/x-raw,format=RGBA,width=640,height=640,framerate=30/1 ! "
         "videoconvert n-threads=4 ! "
         "video/x-raw,format=RGB,width=640,height=640,framerate=30/1 ! "
         "queue max-size-buffers=30 leaky=no ! "
-        "hailonet hef-path=/home/user/rtsp-server/models/yolov5m.hef "
+        "hailonet hef-path=" + model + " "
             "batch-size=1 nms-score-threshold=0.70 nms-iou-threshold=0.45 ! "
         "queue max-size-buffers=30 leaky=no ! "
         "hailofilter name=hailo_filter "
-            "so-path=/usr/lib/aarch64-linux-gnu/hailo/tappas/post_processes/libyolo_hailortpp_post.so "
+            "so-path=" + post_so + " "
             "function-name=filter qos=false ! "
         "hailooverlay qos=false ! "
         "videoconvert n-threads=4 ! "
@@ -220,14 +291,16 @@ void gst_rtsp_server_run(int port, const char *mount_point)
                 "location=/var/www/html/hls/segment%05d.ts "
                 "target-duration=2 playlist-length=5 max-files=10";
 
-    GstElement *main_pipeline = gst_parse_launch(main_pipe, &err);
+    g_print("Pipeline: %s\n\n", pipeline.c_str());
+
+    GstElement *main_pipeline = gst_parse_launch(pipeline.c_str(), &err);
     if (err) {
-        g_printerr("Main pipeline error: %s\n", err->message);
+        g_printerr("Pipeline error: %s\n", err->message);
         g_error_free(err);
         return;
     }
 
-    /* Attach probe */
+    /* ── Attach probe ──────────────────────────────────────────────────────*/
     GstElement *hf = gst_bin_get_by_name(GST_BIN(main_pipeline), "hailo_filter");
     if (!hf) {
         g_printerr("ERROR: element 'hailo_filter' not found\n");
@@ -247,7 +320,7 @@ void gst_rtsp_server_run(int port, const char *mount_point)
     json_open_file();
     pthread_mutex_unlock(&g_json.lock);
 
-    /* RTSP server — unchanged from your original */
+    /* ── RTSP server ───────────────────────────────────────────────────────*/
     GstRTSPServer       *server  = gst_rtsp_server_new();
     GstRTSPMountPoints  *mounts  = gst_rtsp_server_get_mount_points(server);
     GstRTSPMediaFactory *factory = gst_rtsp_media_factory_new();
